@@ -1,0 +1,6 @@
+[workspace]
+members = [
+    "crates/shiba-dsp",
+    "crates/shiba-audio",
+]
+resolver = "2"

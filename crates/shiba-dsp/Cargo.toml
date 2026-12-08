@@ -1,0 +1,8 @@
+[package]
+name = "shiba-dsp"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rustfft = "6.2"
+serde = { version = "1.0", features = ["derive"] }
