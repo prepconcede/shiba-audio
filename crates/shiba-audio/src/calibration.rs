@@ -516,6 +516,24 @@ where
             thread::sleep(Duration::from_millis(12));
         }
 
+        if !recent.is_empty() {
+            let n = recent.len() as f64;
+            let mean = recent.iter().sum::<f64>() / n;
+            let sd = (recent.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n).sqrt();
+            let stream_offset = compute_stream_start_offset_ms(&in_sync, &out_sync).unwrap_or(0.0);
+            let applied = f64::from_bits(latency_bits.load(Ordering::Relaxed));
+            let eff_lat = applied + stream_offset;
+            on_log(&format!(
+                "tuner_done: matched={} mean_delta={:+.2}ms jitter={:.2}ms slider={:.1}ms effective={:.2}ms implied_raw={:.2}ms",
+                recent.len(),
+                mean,
+                sd,
+                applied,
+                eff_lat,
+                eff_lat + mean,
+            ));
+        }
+
         drop(out_stream);
         drop(in_stream);
     });

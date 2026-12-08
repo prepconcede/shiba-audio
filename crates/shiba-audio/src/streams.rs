@@ -57,6 +57,8 @@ pub struct StreamSyncState {
     pub origin_wall_ms: Option<f64>,
     /// Estimated cpal::StreamInstant corresponding to frame 0 (primary on macOS/CoreAudio).
     pub origin_instant: Option<cpal::StreamInstant>,
+    /// Diagnostic: wall-clock arrival times (ms since `epoch`) of the first 3 callbacks.
+    pub first_cb_wall_ms: Vec<f64>,
     /// Diagnostic: for input, `callback - capture` (ms); for output, `playback - callback` (ms).
     pub ts_delta_ms: Option<f64>,
 }
@@ -87,6 +89,7 @@ impl StreamSyncState {
             epoch,
             origin_wall_ms: None,
             origin_instant: None,
+            first_cb_wall_ms: Vec::with_capacity(3),
             ts_delta_ms: None,
         }
     }
@@ -99,6 +102,10 @@ impl StreamSyncState {
         let frames_before = self.frames_seen;
         self.callbacks_seen = self.callbacks_seen.saturating_add(1);
         self.frames_seen = self.frames_seen.saturating_add(chunk_frames as u64);
+
+        if self.first_cb_wall_ms.len() < 3 {
+            self.first_cb_wall_ms.push((now_ms * 100.0).round() / 100.0);
+        }
 
         if self.callbacks_seen == 1 {
             self.first_chunk_frames = chunk_frames;
@@ -146,6 +153,10 @@ impl StreamSyncState {
         let frames_before = self.frames_seen;
         self.callbacks_seen = self.callbacks_seen.saturating_add(1);
         self.frames_seen = self.frames_seen.saturating_add(chunk_frames as u64);
+
+        if self.first_cb_wall_ms.len() < 3 {
+            self.first_cb_wall_ms.push((now_ms * 100.0).round() / 100.0);
+        }
 
         if self.callbacks_seen == 1 {
             self.first_chunk_frames = chunk_frames;
@@ -230,8 +241,15 @@ pub fn signed_duration_ms(from: cpal::StreamInstant, to: cpal::StreamInstant) ->
     }
 }
 
-/// Computes `out_origin_0 - in_origin_0` in milliseconds using QPC wall-clock on Windows WASAPI
-/// and `cpal::StreamInstant` on macOS/CoreAudio and other hosts.
+/// Computes `out_origin_0 - in_origin_0` in milliseconds.
+///
+/// On Windows WASAPI Shared Mode, callback wake-up timing (`Instant::now()` and `cpal` QPC
+/// timestamps) reflects ring-buffer wake-up jitter (`+1..+20ms`) rather than actual hardware
+/// sample alignment between `samples[0]` and `synth[0]`. Applying it introduces false ±10..20ms
+/// jumps between runs, so Windows returns `0.0` while still logging `wall_offset` and `cpal_offset`
+/// in `audio_diag` for diagnostics.
+///
+/// On macOS (CoreAudio) and other hosts, `cpal::StreamInstant` provides true hardware host time.
 pub fn compute_stream_start_offset_ms(
     in_sync: &Arc<Mutex<Option<StreamSyncState>>>,
     out_sync: &Arc<Mutex<Option<StreamSyncState>>>,
@@ -243,23 +261,30 @@ pub fn compute_stream_start_offset_ms(
 
     #[cfg(target_os = "windows")]
     {
-        if let (Some(i_wall), Some(o_wall)) = (i.origin_wall_ms, o.origin_wall_ms) {
-            let ms = o_wall - i_wall;
+        let _ = (i, o);
+        return Some(0.0);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let (Some(i_orig), Some(o_orig)) = (i.origin_instant, o.origin_instant) else {
+            return None;
+        };
+        if let Some(ms) = signed_duration_ms(i_orig, o_orig) {
             if ms.abs() <= 500.0 {
                 return Some(ms);
             }
         }
+        Some(0.0)
     }
+}
 
-    let (Some(i_orig), Some(o_orig)) = (i.origin_instant, o.origin_instant) else {
+pub fn compute_wall_stream_offset_ms(i: &StreamSyncState, o: &StreamSyncState) -> Option<f64> {
+    let (Some(i_wall), Some(o_wall)) = (i.origin_wall_ms, o.origin_wall_ms) else {
         return None;
     };
-    if let Some(ms) = signed_duration_ms(i_orig, o_orig) {
-        if ms.abs() <= 500.0 {
-            return Some(ms);
-        }
-    }
-    Some(0.0)
+    let ms = o_wall - i_wall;
+    (ms.abs() <= 500.0).then_some(ms)
 }
 
 pub fn compute_cpal_stream_offset_ms(i: &StreamSyncState, o: &StreamSyncState) -> Option<f64> {
@@ -294,10 +319,12 @@ pub fn build_and_store_diagnostics(
         effective_latency_ms: (effective_latency_ms * 100.0).round() / 100.0,
     };
 
+    let wall_off = compute_wall_stream_offset_ms(&i_state, &o_state)
+        .map(|v| (v * 100.0).round() / 100.0);
     let cpal_off = compute_cpal_stream_offset_ms(&i_state, &o_state)
         .map(|v| (v * 100.0).round() / 100.0);
     let summary = format!(
-        "audio_diag[{context}] host={host_name} | IN: '{}' {}Hz {}ch {} req={:?} first={} steady={} ({:.2}ms) min={} max={} lag={:?}ms | OUT: '{}' {}Hz {}ch {} req={:?} first={} steady={} ({:.2}ms) min={} max={} cpal_pb_delta={:?}ms | stream_offset={:.2}ms cpal_offset={:?}ms applied={:.1}ms effective={:.2}ms",
+        "audio_diag[{context}] host={host_name} | IN: '{}' {}Hz {}ch {} req={:?} first={} steady={} ({:.2}ms) min={} max={} lag={:?}ms cb={:?}ms | OUT: '{}' {}Hz {}ch {} req={:?} first={} steady={} ({:.2}ms) min={} max={} cpal_pb_delta={:?}ms cb={:?}ms | stream_offset={:.2}ms wall_offset={:?}ms cpal_offset={:?}ms applied={:.1}ms effective={:.2}ms",
         diag.input.device_name,
         diag.input.sample_rate,
         diag.input.channels,
@@ -309,6 +336,7 @@ pub fn build_and_store_diagnostics(
         diag.input.min_chunk_frames,
         diag.input.max_chunk_frames,
         diag.input_capture_lag_ms,
+        i_state.first_cb_wall_ms,
         diag.output.device_name,
         diag.output.sample_rate,
         diag.output.channels,
@@ -320,7 +348,9 @@ pub fn build_and_store_diagnostics(
         diag.output.min_chunk_frames,
         diag.output.max_chunk_frames,
         diag.cpal_playback_delta_ms,
+        o_state.first_cb_wall_ms,
         diag.stream_offset_ms,
+        wall_off,
         cpal_off,
         diag.applied_latency_ms,
         diag.effective_latency_ms,
