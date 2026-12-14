@@ -124,11 +124,11 @@ impl StreamSyncState {
                         self.ts_delta_ms = Some(lag_ms);
                     }
                 }
-                if let Some(origin) = ts.capture.sub(offset_dur) {
+                if let Some(origin) = ts.capture.checked_sub(offset_dur) {
                     if lag.map(|m| m.abs() <= 500.0).unwrap_or(false) {
                         self.origin_instant = Some(origin);
                     } else if self.origin_instant.is_none() {
-                        self.origin_instant = ts.callback.sub(offset_dur);
+                        self.origin_instant = ts.callback.checked_sub(offset_dur);
                     }
                 }
             }
@@ -175,7 +175,7 @@ impl StreamSyncState {
                     let elapsed = frames_before.saturating_sub(self.first_chunk_frames as u64);
                     let offset_dur =
                         Duration::from_secs_f64((elapsed as f64) / (self.sample_rate as f64));
-                    if let Some(origin) = ts.callback.sub(offset_dur) {
+                    if let Some(origin) = ts.callback.checked_sub(offset_dur) {
                         self.origin_instant = Some(origin);
                     }
                 }
@@ -197,7 +197,7 @@ impl StreamSyncState {
                 if self.callbacks_seen == 1 {
                     let offset_dur =
                         Duration::from_secs_f64((frames_before as f64) / (self.sample_rate as f64));
-                    self.origin_instant = ts.playback.sub(offset_dur).or(Some(ts.callback));
+                    self.origin_instant = ts.playback.checked_sub(offset_dur).or(Some(ts.callback));
                 }
             }
         }
@@ -232,9 +232,9 @@ impl StreamSyncState {
 }
 
 pub fn signed_duration_ms(from: cpal::StreamInstant, to: cpal::StreamInstant) -> Option<f64> {
-    if let Some(d) = to.duration_since(&from) {
+    if let Some(d) = to.checked_duration_since(from) {
         Some(d.as_secs_f64() * 1000.0)
-    } else if let Some(d) = from.duration_since(&to) {
+    } else if let Some(d) = from.checked_duration_since(to) {
         Some(-(d.as_secs_f64() * 1000.0))
     } else {
         None
@@ -380,10 +380,13 @@ where
     let supported = device
         .default_input_config()
         .map_err(|e| format!("Ошибка конфигурации входа: {e}"))?;
-    let sample_rate = supported.sample_rate().0;
+    let sample_rate = supported.sample_rate();
     let channels = supported.channels() as usize;
     let fmt = supported.sample_format();
-    let dev_name = device.name().unwrap_or_else(|_| "Unknown Input".into());
+    let dev_name = device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| "Unknown Input".into());
     let ch_idx = channel_index.min(channels.saturating_sub(1));
 
     let mut cfg: StreamConfig = supported.into();
@@ -409,7 +412,7 @@ where
     let err_fn = |err| eprintln!("shiba-audio input stream error: {err}");
     let stream = match fmt {
         SampleFormat::F32 => device.build_input_stream(
-            &cfg,
+            cfg,
             move |data: &[f32], info: &cpal::InputCallbackInfo| {
                 let frames = data.len() / channels.max(1);
                 if let Some(ref s) = sync_state {
@@ -429,7 +432,7 @@ where
             None,
         ),
         SampleFormat::I16 => device.build_input_stream(
-            &cfg,
+            cfg,
             move |data: &[i16], info: &cpal::InputCallbackInfo| {
                 let frames = data.len() / channels.max(1);
                 if let Some(ref s) = sync_state {
@@ -449,7 +452,7 @@ where
             None,
         ),
         SampleFormat::U16 => device.build_input_stream(
-            &cfg,
+            cfg,
             move |data: &[u16], info: &cpal::InputCallbackInfo| {
                 let frames = data.len() / channels.max(1);
                 if let Some(ref s) = sync_state {
@@ -488,10 +491,13 @@ where
     let supported = device
         .default_output_config()
         .map_err(|e| format!("Ошибка конфигурации выхода: {e}"))?;
-    let sample_rate = supported.sample_rate().0;
+    let sample_rate = supported.sample_rate();
     let channels = supported.channels() as usize;
     let fmt = supported.sample_format();
-    let dev_name = device.name().unwrap_or_else(|_| "Unknown Output".into());
+    let dev_name = device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| "Unknown Output".into());
 
     let mut cfg: StreamConfig = supported.into();
     if let Some(frames) = buffer_size_frames {
@@ -515,7 +521,7 @@ where
     let err_fn = |err| eprintln!("shiba-audio output stream error: {err}");
     let stream = match fmt {
         SampleFormat::F32 => device.build_output_stream(
-            &cfg,
+            cfg,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 let frames = data.len() / channels.max(1);
                 if let Some(ref s) = sync_state {
@@ -536,7 +542,7 @@ where
             None,
         ),
         SampleFormat::I16 => device.build_output_stream(
-            &cfg,
+            cfg,
             move |data: &mut [i16], info: &cpal::OutputCallbackInfo| {
                 let frames = data.len() / channels.max(1);
                 if let Some(ref s) = sync_state {

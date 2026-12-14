@@ -83,8 +83,7 @@ where
     let out_sr = out_dev
         .default_output_config()
         .map_err(|e| e.to_string())?
-        .sample_rate()
-        .0;
+        .sample_rate();
 
     let click_times_ms: Vec<f64> = (0..10).map(|i| 400.0 + (i as f64) * 600.0).collect();
     let click_samples: Vec<u64> = click_times_ms
@@ -145,7 +144,9 @@ where
         recorded.extend_from_slice(&chunk);
     }
 
+    let _ = out_stream.pause();
     drop(out_stream);
+    let _ = in_stream.pause();
     drop(in_stream);
 
     let stream_offset = compute_stream_start_offset_ms(&in_sync, &out_sync).unwrap_or(0.0);
@@ -210,8 +211,7 @@ where
     let out_sr = out_dev
         .default_output_config()
         .map_err(|e| e.to_string())?
-        .sample_rate()
-        .0;
+        .sample_rate();
 
     let pulse_times_ms: Vec<f64> = (0..8).map(|i| 350.0 + (i as f64) * 420.0).collect();
     let pulse_samples: Vec<u64> = pulse_times_ms
@@ -273,7 +273,9 @@ where
         recorded.extend_from_slice(&chunk);
     }
 
+    let _ = out_stream.pause();
     drop(out_stream);
+    let _ = in_stream.pause();
     drop(in_stream);
 
     let stream_offset = compute_stream_start_offset_ms(&in_sync, &out_sync).unwrap_or(0.0);
@@ -379,7 +381,7 @@ where
         };
 
         let out_sr = match out_dev.default_output_config() {
-            Ok(c) => c.sample_rate().0,
+            Ok(c) => c.sample_rate(),
             Err(e) => {
                 let _ = ready_tx.send(Err(e.to_string()));
                 return;
@@ -394,11 +396,17 @@ where
         let mut next_click = 0.04 * (out_sr as f64);
         let mut beat_num = 0u32;
 
+        let out_stopped = Arc::new(AtomicBool::new(false));
+        let out_stopped_cb = out_stopped.clone();
+
         let (out_stream, _) = match build_output_stream(
             &out_dev,
             buffer_size_frames,
             epoch,
             move || {
+                if out_stopped_cb.load(Ordering::Relaxed) {
+                    return 0.0;
+                }
                 if cur_sample >= next_click.round() as u64 {
                     beat_num += 1;
                     let is_acc = (beat_num - 1) % 4 == 0;
@@ -432,6 +440,8 @@ where
             return;
         }
         if let Err(e) = out_stream.play() {
+            let _ = in_stream.pause();
+            drop(in_stream);
             let _ = ready_tx.send(Err(e.to_string()));
             return;
         }
@@ -534,7 +544,10 @@ where
             ));
         }
 
+        out_stopped.store(true, Ordering::Relaxed);
+        let _ = out_stream.pause();
         drop(out_stream);
+        let _ = in_stream.pause();
         drop(in_stream);
     });
 

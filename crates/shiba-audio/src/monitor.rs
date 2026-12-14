@@ -56,6 +56,7 @@ pub fn start_input_monitor(
         while !stop_clone.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(30));
         }
+        let _ = stream.pause();
         drop(stream);
         level_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
     });
